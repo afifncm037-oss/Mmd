@@ -1,0 +1,2327 @@
+local Repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
+local Library = loadstring(game:HttpGet(Repo .. "Library.lua"))()
+local ThemeManager = loadstring(game:HttpGet(Repo .. "addons/ThemeManager.lua"))()
+
+-- Services
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local SoundService = game:GetService("SoundService")
+local ContentProvider = game:GetService("ContentProvider")
+local Teams = game:GetService("Teams")
+
+local LocalPlayer = Players.LocalPlayer
+local Mouse = LocalPlayer:GetMouse()
+
+local MAX_LIMITED_RANGE = 600 -- Used only when IgnoreFarRange600m is enabled
+
+local ESPColors = {
+	Red = Color3.fromRGB(255, 80, 80),
+	Green = Color3.fromRGB(80, 255, 120),
+	Blue = Color3.fromRGB(80, 150, 255),
+	Yellow = Color3.fromRGB(255, 220, 80),
+	Cyan = Color3.fromRGB(80, 235, 255),
+	Purple = Color3.fromRGB(175, 95, 255),
+	Pink = Color3.fromRGB(255, 110, 195),
+	White = Color3.fromRGB(255, 255, 255),
+	Halloween = Color3.fromRGB(245, 110, 22)
+}
+
+local ColorChoices = { "Red", "Green", "Blue", "Yellow", "Cyan", "Purple", "Pink", "White", "Halloween", "Rainbow" }
+local BackgroundChoices = { "Default", "Red", "Green", "Blue", "Yellow", "Cyan", "Purple", "Pink", "White", "Halloween", "Rainbow" }
+local TeamFilterChoices = { "All", "Enemies Only", "Blue", "Red", "Green" }
+local HitboxPartChoices = { "HumanoidRootPart", "Head", "UpperTorso", "Torso" }
+
+local SWORD_UNSHEATH_ID = "rbxassetid://12222225"
+local SWORD_SLASH_ID = "rbxassetid://12222216"
+local SWORD_LUNGE_ID = "rbxassetid://12222208"
+
+-- Halloween audio IDs (open laugh, 5s smile sound while hub is open, spooky click & close)
+local HALLOWEEN_LAUGH_ID = "rbxassetid://130776739"
+local HALLOWEEN_SMILE_ID = "rbxassetid://9114224721"
+local HALLOWEEN_CLICK_ID = "rbxassetid://9119707425"
+local HALLOWEEN_CLOSE_ID = "rbxassetid://12222216"
+
+local UISoundPresets = {
+	Sword = {
+		OpenId = SWORD_UNSHEATH_ID,
+		CloseId = SWORD_SLASH_ID,
+		ClickId = SWORD_LUNGE_ID,
+		OpenPitch = 1.0,
+		ClosePitch = 1.0,
+		ClickPitch = 1.0
+	},
+	Pop = { Id = "rbxassetid://6895079853", OpenPitch = 1.05, ClosePitch = 0.85, ClickPitch = 1.25 },
+	Snap = { Id = "rbxassetid://9119707425", OpenPitch = 1.0, ClosePitch = 0.8, ClickPitch = 1.15 },
+	Tick = { Id = "rbxassetid://6895079853", OpenPitch = 1.2, ClosePitch = 0.9, ClickPitch = 1.4 },
+	Soft = { Id = "rbxassetid://9119707425", OpenPitch = 0.88, ClosePitch = 0.72, ClickPitch = 0.95 },
+	Retro = { Id = "rbxassetid://12221967", OpenPitch = 1.1, ClosePitch = 0.85, ClickPitch = 1.25 }
+}
+
+-- Kept clean without Halloween in the normal dropdown
+local UISoundChoices = { "Sword", "Pop", "Snap", "Tick", "Soft", "Retro", "Custom" }
+
+local Settings = {
+	SilentAimEnabled = false,
+	SilentAimMissChanceEnabled = false,
+	SilentAimMissChance = 15,
+	SilentThrowEnabled = false,
+	AimbotEnabled = false,
+	HitboxEnabled = false,
+	HitboxSize = 8,
+	HitboxTransparency = 0.7,
+	HitboxPart = "HumanoidRootPart",
+	IgnoreFarRange600m = false, -- false = all range; true = ignore 600+
+	TeamCheck = false,
+	TeamFilter = "All", -- "All", "Enemies Only", "Blue", "Red", "Green"
+	DoNotTarget = {}, -- [player.Name] = true (ignored by Silent Aim, Aimbot, Hitbox & ESP)
+	WallCheck = true,
+	FOVEnabled = false,
+	HideFOV = false,
+	FOVRadius = 180,
+	FOVColor = "White",
+	AimPart = "Head",
+	Smoothness = 0.2,
+	ESPBox = false,
+	ESPTracer = false,
+	ESPDistance = false,
+	ESPName = false,
+	ESPColor = "Red",
+	BoomboxId = "",
+	BoomboxLoop = true,
+	BoomboxVolume = 0.7,
+	HubAccentColor = "Red",
+	HubBackgroundColor = "Default",
+	HubPolishEnabled = false,
+	HalloweenThemeEnabled = false,
+	UISoundsEnabled = true,
+	UISoundStyle = "Sword",
+	UICustomSoundId = "",
+	UISoundVolume = 0.55,
+	MobileBindButtonsEnabled = false
+}
+
+local ESPObjects = {}
+local CachedRandomParts = setmetatable({}, { __mode = "k" })
+local OriginalHitboxParts = setmetatable({}, { __mode = "k" })
+local NearestEnemyPart = nil
+local LastTargetScan = 0
+local LastHubRainbowUpdate = 0
+local LastHubGuiSearch = 0
+local LastESPUpdate = 0
+local LastHitboxUpdate = 0
+local DefaultBackgroundColor = nil
+local FOVCircle = nil
+local CachedCamera = Workspace.CurrentCamera
+local CachedHubGui = nil
+local MissChanceSlider = nil
+local DoNotTargetDropdown = nil
+local DoNotTargetSearchText = ""
+local AppliedPolishEffects = {}
+local HookedButtons = setmetatable({}, { __mode = "k" })
+local LastHubVisibleState = nil
+local CurrentHubIsOpen = true
+
+local ToggleRefs = {}
+local MobileBindGui = nil
+local MobileBindContainer = nil
+local MobileBindButtons = {}
+
+local HalloweenLayer = nil
+local HalloweenItems = {}
+local HalloweenLaughToken = 0
+local HalloweenSmileLoopToken = 0
+local ActiveOpenSoundInst = nil
+local ActiveSmileSoundInst = nil
+local UISoundStyleDropdownRef = nil
+local HalloweenSoundStatusLabel = nil
+local HubAccentDropdownRef = nil
+local HubBackgroundDropdownRef = nil
+
+local ActiveSoundConfig = {
+	OpenId = SWORD_UNSHEATH_ID,
+	CloseId = SWORD_SLASH_ID,
+	ClickId = SWORD_LUNGE_ID,
+	SmileId = HALLOWEEN_SMILE_ID,
+	OpenPitch = 1.0,
+	ClosePitch = 1.0,
+	ClickPitch = 1.0,
+	SmilePitch = 0.95,
+	Volume = 0.55
+}
+
+local VisibilityRayParams = RaycastParams.new()
+VisibilityRayParams.FilterType = Enum.RaycastFilterType.Exclude
+VisibilityRayParams.IgnoreWater = true
+
+local BoomboxSound = Instance.new("Sound")
+BoomboxSound.Name = "ObsidianBoomboxSound"
+BoomboxSound.Looped = Settings.BoomboxLoop
+BoomboxSound.Volume = Settings.BoomboxVolume
+BoomboxSound.Parent = Workspace
+
+local UISoundFolder = Instance.new("Folder")
+UISoundFolder.Name = "ObsidianUISounds"
+UISoundFolder.Parent = SoundService
+
+local function NormalizeSoundId(rawId)
+	local cleaned = tostring(rawId or ""):gsub("%s+", "")
+	local digits = cleaned:match("%d+")
+	if not digits then
+		return nil
+	end
+	return "rbxassetid://" .. digits
+end
+
+local function GetSoundParent()
+	if SoundService and SoundService.Parent then
+		return SoundService
+	end
+	return Workspace
+end
+
+local function PlayOneShotSound(soundId, volume, pitch, durationLimit, trackAsOpen, trackAsSmile)
+	if not Settings.UISoundsEnabled then return end
+	local validId = NormalizeSoundId(soundId)
+	if not validId then return end
+
+	local vol = math.clamp(tonumber(volume) or 0.55, 0, 2)
+	if vol <= 0 then return end
+
+	pcall(function()
+		local s = Instance.new("Sound")
+		s.Name = "HubOneShotSound"
+		s.SoundId = validId
+		s.Volume = vol
+		s.PlaybackSpeed = tonumber(pitch) or 1.0
+		s.Looped = false
+		s.Parent = GetSoundParent()
+
+		if trackAsOpen then
+			if ActiveOpenSoundInst then
+				pcall(function() ActiveOpenSoundInst:Stop(); ActiveOpenSoundInst:Destroy() end)
+			end
+			ActiveOpenSoundInst = s
+		elseif trackAsSmile then
+			if ActiveSmileSoundInst then
+				pcall(function() ActiveSmileSoundInst:Stop(); ActiveSmileSoundInst:Destroy() end)
+			end
+			ActiveSmileSoundInst = s
+		end
+
+		s:Play()
+
+		task.delay(durationLimit or 4, function()
+			pcall(function()
+				if s and s.Parent then
+					s:Stop()
+					s:Destroy()
+				end
+			end)
+		end)
+	end)
+end
+
+local function ApplyUISoundStyle()
+	local vol = math.clamp(tonumber(Settings.UISoundVolume) or 0.55, 0, 2)
+	ActiveSoundConfig.Volume = vol
+	ActiveSoundConfig.SmileId = HALLOWEEN_SMILE_ID
+	ActiveSoundConfig.SmilePitch = 0.95
+
+	if Settings.HalloweenThemeEnabled then
+		ActiveSoundConfig.OpenId = HALLOWEEN_LAUGH_ID
+		ActiveSoundConfig.CloseId = HALLOWEEN_CLOSE_ID
+		ActiveSoundConfig.ClickId = HALLOWEEN_CLICK_ID
+		ActiveSoundConfig.OpenPitch = 1.0
+		ActiveSoundConfig.ClosePitch = 0.9
+		ActiveSoundConfig.ClickPitch = 0.9
+		return
+	end
+
+	local preset = UISoundPresets[Settings.UISoundStyle] or UISoundPresets.Sword
+	local openId = preset.OpenId or preset.Id
+	local closeId = preset.CloseId or preset.Id
+	local clickId = preset.ClickId or preset.Id
+	local openPitch = preset.OpenPitch or 1.0
+	local closePitch = preset.ClosePitch or 1.0
+	local clickPitch = preset.ClickPitch or 1.0
+
+	if Settings.UISoundStyle == "Custom" then
+		local customId = NormalizeSoundId(Settings.UICustomSoundId)
+		if customId then
+			openId = customId
+			closeId = customId
+			clickId = customId
+		end
+	end
+
+	ActiveSoundConfig.OpenId = openId
+	ActiveSoundConfig.CloseId = closeId
+	ActiveSoundConfig.ClickId = clickId
+	ActiveSoundConfig.OpenPitch = openPitch
+	ActiveSoundConfig.ClosePitch = closePitch
+	ActiveSoundConfig.ClickPitch = clickPitch
+end
+
+ApplyUISoundStyle()
+
+task.spawn(function()
+	pcall(function()
+		local idsToPreload = {}
+		for _, id in ipairs({
+			SWORD_UNSHEATH_ID, SWORD_SLASH_ID, SWORD_LUNGE_ID,
+			HALLOWEEN_LAUGH_ID, HALLOWEEN_SMILE_ID, HALLOWEEN_CLICK_ID, HALLOWEEN_CLOSE_ID
+		}) do
+			local snd = Instance.new("Sound")
+			snd.SoundId = id
+			snd.Parent = UISoundFolder
+			table.insert(idsToPreload, snd)
+		end
+		ContentProvider:PreloadAsync(idsToPreload)
+	end)
+end)
+
+local function TriggerOpenSound()
+	if not Settings.UISoundsEnabled then return end
+	if Settings.HalloweenThemeEnabled then
+		HalloweenLaughToken += 1
+		local myToken = HalloweenLaughToken
+		PlayOneShotSound(ActiveSoundConfig.OpenId, math.clamp(ActiveSoundConfig.Volume * 1.2, 0, 2), ActiveSoundConfig.OpenPitch, 5.0, true, false)
+		task.delay(5.0, function()
+			if myToken == HalloweenLaughToken and ActiveOpenSoundInst then
+				pcall(function()
+					ActiveOpenSoundInst:Stop()
+					ActiveOpenSoundInst:Destroy()
+					ActiveOpenSoundInst = nil
+				end)
+			end
+		end)
+	else
+		PlayOneShotSound(ActiveSoundConfig.OpenId, math.clamp(ActiveSoundConfig.Volume * 1.1, 0, 2), ActiveSoundConfig.OpenPitch, 2.5, true, false)
+	end
+end
+
+local function TriggerCloseSound()
+	HalloweenLaughToken += 1
+	if ActiveOpenSoundInst then
+		pcall(function()
+			ActiveOpenSoundInst:Stop()
+			ActiveOpenSoundInst:Destroy()
+			ActiveOpenSoundInst = nil
+		end)
+	end
+	if not Settings.UISoundsEnabled then return end
+	PlayOneShotSound(ActiveSoundConfig.CloseId, math.clamp(ActiveSoundConfig.Volume * 0.95, 0, 2), ActiveSoundConfig.ClosePitch, 2.0, false, false)
+end
+
+local function TriggerClickSound()
+	if not Settings.UISoundsEnabled then return end
+	PlayOneShotSound(ActiveSoundConfig.ClickId, math.clamp(ActiveSoundConfig.Volume * 0.85, 0, 2), ActiveSoundConfig.ClickPitch, 1.5, false, false)
+end
+
+local function TriggerHalloweenSmileSound()
+	if not Settings.UISoundsEnabled or not Settings.HalloweenThemeEnabled or not CurrentHubIsOpen then
+		return
+	end
+	PlayOneShotSound(ActiveSoundConfig.SmileId, math.clamp(ActiveSoundConfig.Volume * 1.15, 0, 2), ActiveSoundConfig.SmilePitch, 2.5, false, true)
+end
+
+local function StartHalloweenSmileLoop()
+	HalloweenSmileLoopToken += 1
+	local myToken = HalloweenSmileLoopToken
+
+	task.spawn(function()
+		while myToken == HalloweenSmileLoopToken do
+			task.wait(5)
+			if myToken ~= HalloweenSmileLoopToken then break end
+			if Settings.HalloweenThemeEnabled and Settings.UISoundsEnabled and CurrentHubIsOpen then
+				TriggerHalloweenSmileSound()
+			end
+		end
+	end)
+end
+
+local function StopHalloweenSmileLoop()
+	HalloweenSmileLoopToken += 1
+	if ActiveSmileSoundInst then
+		pcall(function()
+			ActiveSmileSoundInst:Stop()
+			ActiveSmileSoundInst:Destroy()
+			ActiveSmileSoundInst = nil
+		end)
+	end
+end
+
+local function SyncMobileBindButtonStates()
+	for id, btn in pairs(MobileBindButtons) do
+		local isActive = (Settings[id] == true)
+		pcall(function()
+			btn.BackgroundColor3 = isActive and Color3.fromRGB(165, 38, 48) or Color3.fromRGB(24, 24, 30)
+		end)
+	end
+end
+
+local function SetToggleValue(id, value)
+	local boolVal = (value == true)
+	local toggleObj = ToggleRefs[id]
+	if toggleObj and typeof(toggleObj.SetValue) == "function" then
+		pcall(function()
+			toggleObj:SetValue(boolVal)
+		end)
+	else
+		Settings[id] = boolVal
+	end
+	SyncMobileBindButtonStates()
+end
+
+local function CreateMobileBindButton(id, labelText, index)
+	if not MobileBindContainer then return end
+
+	local btn = Instance.new("TextButton")
+	btn.Name = "BindBtn_" .. id
+	btn.Size = UDim2.fromOffset(96, 34)
+	btn.Position = UDim2.new(1, -112, 0.35 + ((index - 1) * 0.075), 0)
+	btn.BackgroundColor3 = (Settings[id] == true) and Color3.fromRGB(165, 38, 48) or Color3.fromRGB(24, 24, 30)
+	btn.BackgroundTransparency = 0.12
+	btn.BorderSizePixel = 0
+	btn.Font = Enum.Font.GothamBold
+	btn.Text = labelText
+	btn.TextSize = 11
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.AutoButtonColor = true
+	btn.Active = true
+	btn.Parent = MobileBindContainer
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 7)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = ESPColors.Red
+	stroke.Thickness = 1.2
+	stroke.Transparency = 0.25
+	stroke.Parent = btn
+
+	local dragging = false
+	local moved = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			dragStart = input.Position
+			startPos = btn.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	btn.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput and dragStart and startPos then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 6 then
+				moved = true
+			end
+			if moved then
+				btn.Position = UDim2.new(
+					startPos.X.Scale,
+					startPos.X.Offset + delta.X,
+					startPos.Y.Scale,
+					startPos.Y.Offset + delta.Y
+				)
+			end
+		end
+	end)
+
+	btn.MouseButton1Click:Connect(function()
+		if moved then
+			moved = false
+			return
+		end
+		TriggerClickSound()
+		SetToggleValue(id, not (Settings[id] == true))
+	end)
+
+	MobileBindButtons[id] = btn
+end
+
+local function DestroyMobileBindButtons()
+	table.clear(MobileBindButtons)
+	if MobileBindGui then
+		pcall(function() MobileBindGui:Destroy() end)
+		MobileBindGui = nil
+		MobileBindContainer = nil
+	end
+end
+
+local function SetMobileBindButtonsEnabled(enabled)
+	Settings.MobileBindButtonsEnabled = (enabled == true)
+	DestroyMobileBindButtons()
+
+	if not Settings.MobileBindButtonsEnabled then
+		return
+	end
+
+	local parentTarget = nil
+	pcall(function()
+		if gethui then
+			parentTarget = gethui()
+		end
+	end)
+	if not parentTarget then
+		parentTarget = CoreGui
+	end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "CombatEspMobileBinds"
+	sg.ResetOnSpawn = false
+	sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	sg.DisplayOrder = 999998
+	sg.IgnoreGuiInset = true
+
+	local ok = pcall(function()
+		sg.Parent = parentTarget
+	end)
+	if not ok and LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui") then
+		sg.Parent = LocalPlayer.PlayerGui
+	end
+
+	local holder = Instance.new("Frame")
+	holder.Name = "BindHolder"
+	holder.Size = UDim2.fromScale(1, 1)
+	holder.BackgroundTransparency = 1
+	holder.Parent = sg
+
+	MobileBindGui = sg
+	MobileBindContainer = holder
+
+	local boundFeatures = {
+		{ id = "SilentAimEnabled", label = "Silent Aim" },
+		{ id = "AimbotEnabled", label = "Aimbot" },
+		{ id = "HitboxEnabled", label = "Hitbox" },
+		{ id = "ESPBox", label = "ESP Box" }
+	}
+
+	for idx, item in ipairs(boundFeatures) do
+		CreateMobileBindButton(item.id, item.label, idx)
+	end
+
+	SyncMobileBindButtonStates()
+end
+
+local function HasDrawing()
+	return typeof(Drawing) == "table" and typeof(Drawing.new) == "function"
+end
+
+local function IsSameTeam(player)
+	if not player or player == LocalPlayer then
+		return false
+	end
+	if LocalPlayer.Team and player.Team then
+		return LocalPlayer.Team == player.Team
+	end
+	return false
+end
+
+local function MatchesTeamFilter(player)
+	if not player or player == LocalPlayer then
+		return false
+	end
+	if Settings.TeamCheck and IsSameTeam(player) then
+		return false
+	end
+
+	local filter = Settings.TeamFilter
+	if not filter or filter == "All" then
+		return true
+	end
+	if filter == "Enemies Only" then
+		if LocalPlayer.Team and player.Team then
+			return LocalPlayer.Team ~= player.Team
+		end
+		return true
+	end
+
+	local targetTeam = Teams:FindFirstChild(filter)
+	if not targetTeam then
+		return false
+	end
+	return player.Team == targetTeam
+end
+
+local function IsBeyondRangeLimit(worldPos, myRoot)
+	if not Settings.IgnoreFarRange600m then
+		return false
+	end
+	if not myRoot or not worldPos then
+		return false
+	end
+	return (worldPos - myRoot.Position).Magnitude > MAX_LIMITED_RANGE
+end
+
+local function ResolveColorMode(modeName, fallbackColor, saturation, value)
+	if modeName == "Rainbow" then
+		local hue = (os.clock() * 0.25) % 1
+		return Color3.fromHSV(hue, saturation or 0.85, value or 1)
+	end
+	return ESPColors[modeName] or fallbackColor
+end
+
+local function GetSelectedESPColor()
+	return ResolveColorMode(Settings.ESPColor, ESPColors.Red, 0.85, 1)
+end
+
+local function GetSelectedFOVColor()
+	return ResolveColorMode(Settings.FOVColor, Color3.fromRGB(255, 255, 255), 0.85, 1)
+end
+
+local function GetDarkBackgroundColor(colorName)
+	if colorName == "Default" then
+		return DefaultBackgroundColor
+	end
+	if colorName == "Halloween" then
+		return Color3.fromRGB(16, 11, 22)
+	end
+	if colorName == "Rainbow" then
+		local hue = (os.clock() * 0.15) % 1
+		return Color3.fromHSV(hue, 0.65, 0.14)
+	end
+	local base = ESPColors[colorName]
+	if not base then
+		return DefaultBackgroundColor
+	end
+	local h, s = base:ToHSV()
+	return Color3.fromHSV(h, math.clamp(s * 0.7, 0, 1), 0.14)
+end
+
+local function ApplyHubColors()
+	if not Library or not Library.Scheme then return end
+	if DefaultBackgroundColor == nil and Library.Scheme.BackgroundColor then
+		DefaultBackgroundColor = Library.Scheme.BackgroundColor
+	end
+
+	local changed = false
+	if Settings.HubAccentColor == "Rainbow" then
+		Library.Scheme.AccentColor = Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 1)
+		changed = true
+	else
+		local accent = ESPColors[Settings.HubAccentColor]
+		if accent and Library.Scheme.AccentColor ~= accent then
+			Library.Scheme.AccentColor = accent
+			changed = true
+		end
+	end
+
+	local bgColor = GetDarkBackgroundColor(Settings.HubBackgroundColor)
+	if bgColor and Library.Scheme.BackgroundColor ~= bgColor then
+		Library.Scheme.BackgroundColor = bgColor
+		changed = true
+	end
+
+	if changed and Library.UpdateColorsUsingRegistry then
+		pcall(function()
+			Library:UpdateColorsUsingRegistry()
+		end)
+	end
+end
+
+local function BindButtonClickSounds(gui)
+	if not gui then return end
+	local function hookObj(obj)
+		if obj:IsA("GuiButton") and not HookedButtons[obj] then
+			HookedButtons[obj] = true
+			obj.MouseButton1Click:Connect(function()
+				TriggerClickSound()
+			end)
+		end
+	end
+
+	for _, desc in ipairs(gui:GetDescendants()) do
+		hookObj(desc)
+	end
+	gui.DescendantAdded:Connect(hookObj)
+end
+
+local function GetHubRootGui(forceRefresh)
+	if CachedHubGui and CachedHubGui.Parent and not forceRefresh then
+		return CachedHubGui
+	end
+
+	local now = os.clock()
+	if not forceRefresh and (now - LastHubGuiSearch) < 1.5 then
+		return nil
+	end
+	LastHubGuiSearch = now
+
+	local roots = {}
+	pcall(function()
+		if gethui then
+			local hui = gethui()
+			if hui then table.insert(roots, hui) end
+		end
+	end)
+	pcall(function() table.insert(roots, CoreGui) end)
+	pcall(function()
+		if LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui") then
+			table.insert(roots, LocalPlayer.PlayerGui)
+		end
+	end)
+
+	for _, root in ipairs(roots) do
+		for _, child in ipairs(root:GetChildren()) do
+			if child:IsA("ScreenGui") then
+				for _, desc in ipairs(child:GetDescendants()) do
+					if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and (desc.Text == "Combat & ESP" or desc.Text == "UI Settings") then
+						CachedHubGui = child
+						BindButtonClickSounds(child)
+						return child
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function FindMainHubWindowFrame(gui)
+	if not gui then return nil end
+
+	local titleObj = nil
+	for _, desc in ipairs(gui:GetDescendants()) do
+		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Text == "Combat & ESP" then
+			titleObj = desc
+			break
+		end
+	end
+
+	if titleObj then
+		local cur = titleObj.Parent
+		local candidate = nil
+		while cur and cur ~= gui do
+			if cur:IsA("GuiObject") then
+				local sz = cur.AbsoluteSize
+				if sz.X >= 220 and sz.Y >= 160 and sz.X <= 1200 and sz.Y <= 900 then
+					candidate = cur
+					if sz.X >= 340 and sz.Y >= 240 then
+						return cur
+					end
+				end
+			end
+			cur = cur.Parent
+		end
+		if candidate then
+			return candidate
+		end
+	end
+
+	local best = nil
+	local bestArea = math.huge
+	for _, desc in ipairs(gui:GetDescendants()) do
+		if desc:IsA("GuiObject") and desc.Name ~= "HalloweenDecorLayer" then
+			local sz = desc.AbsoluteSize
+			local area = sz.X * sz.Y
+			if sz.X >= 320 and sz.Y >= 220 and sz.X <= 1100 and sz.Y <= 850 and area < bestArea then
+				bestArea = area
+				best = desc
+			end
+		end
+	end
+	return best
+end
+
+local function ComputeHubOpenState(gui)
+	if not gui or not gui.Parent or not gui.Enabled then
+		return false
+	end
+	local win = FindMainHubWindowFrame(gui)
+	if win then
+		if not win.Visible then
+			return false
+		end
+		local cur = win.Parent
+		while cur and cur ~= gui do
+			if cur:IsA("GuiObject") and not cur.Visible then
+				return false
+			end
+			cur = cur.Parent
+		end
+	end
+	return true
+end
+
+local function ClearHalloweenDecor()
+	table.clear(HalloweenItems)
+	if HalloweenLayer then
+		pcall(function()
+			HalloweenLayer.Visible = false
+			HalloweenLayer:Destroy()
+		end)
+		HalloweenLayer = nil
+	end
+end
+
+local function SyncHalloweenUISoundWidgets()
+	local isHalloween = Settings.HalloweenThemeEnabled == true
+
+	if UISoundStyleDropdownRef then
+		pcall(function()
+			if typeof(UISoundStyleDropdownRef.SetVisible) == "function" then
+				UISoundStyleDropdownRef:SetVisible(not isHalloween)
+			elseif UISoundStyleDropdownRef.Visible ~= nil then
+				UISoundStyleDropdownRef.Visible = not isHalloween
+			end
+		end)
+	end
+
+	if HalloweenSoundStatusLabel then
+		pcall(function()
+			if typeof(HalloweenSoundStatusLabel.SetVisible) == "function" then
+				HalloweenSoundStatusLabel:SetVisible(isHalloween)
+			elseif HalloweenSoundStatusLabel.Visible ~= nil then
+				HalloweenSoundStatusLabel.Visible = isHalloween
+			end
+		end)
+	end
+end
+
+-- Refined dark-mode Halloween background gradient + subtle ember/bat motion clamped inside the hub window
+local function BuildHalloweenHubBackground()
+	ClearHalloweenDecor()
+	if not Settings.HalloweenThemeEnabled or not CurrentHubIsOpen then
+		return
+	end
+
+	pcall(function()
+		local gui = GetHubRootGui(true)
+		local win = FindMainHubWindowFrame(gui)
+		if not win then return end
+
+		for _, child in ipairs(win:GetChildren()) do
+			if child:IsA("GuiObject") and child.Name ~= "HalloweenDecorLayer" then
+				if child.ZIndex < 2 then
+					child.ZIndex = 2
+				end
+			end
+		end
+
+		local layer = Instance.new("Frame")
+		layer.Name = "HalloweenDecorLayer"
+		layer.Size = UDim2.fromScale(1, 1)
+		layer.Position = UDim2.fromOffset(0, 0)
+		layer.BackgroundColor3 = Color3.fromRGB(16, 11, 22)
+		layer.BackgroundTransparency = 0.22
+		layer.BorderSizePixel = 0
+		layer.ZIndex = 1
+		layer.ClipsDescendants = true
+		layer.Visible = CurrentHubIsOpen
+		layer.Parent = win
+		HalloweenLayer = layer
+
+		local bgGrad = Instance.new("UIGradient")
+		bgGrad.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 15, 38)),
+			ColorSequenceKeypoint.new(0.55, Color3.fromRGB(16, 11, 22)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(36, 17, 12))
+		})
+		bgGrad.Rotation = 135
+		bgGrad.Parent = layer
+
+		local emberGlow = Instance.new("Frame")
+		emberGlow.Name = "EmberAccent"
+		emberGlow.Size = UDim2.fromOffset(110, 110)
+		emberGlow.AnchorPoint = Vector2.new(1, 1)
+		emberGlow.Position = UDim2.new(1, 24, 1, 24)
+		emberGlow.BackgroundColor3 = Color3.fromRGB(245, 110, 22)
+		emberGlow.BackgroundTransparency = 0.88
+		emberGlow.BorderSizePixel = 0
+		emberGlow.ZIndex = 1
+		emberGlow.Parent = layer
+
+		local emberCorner = Instance.new("UICorner")
+		emberCorner.CornerRadius = UDim.new(1, 0)
+		emberCorner.Parent = emberGlow
+
+		local pumpkinConfigs = {
+			{ xScale = 0.16, baseY = -8, size = 18, speed = 2.1, phase = 0.0 },
+			{ xScale = 0.84, baseY = -8, size = 18, speed = 2.4, phase = 2.2 }
+		}
+
+		for _, cfg in ipairs(pumpkinConfigs) do
+			local pumpkin = Instance.new("Frame")
+			pumpkin.Size = UDim2.fromOffset(cfg.size, cfg.size - 3)
+			pumpkin.AnchorPoint = Vector2.new(0.5, 1)
+			pumpkin.Position = UDim2.new(cfg.xScale, 0, 1, cfg.baseY)
+			pumpkin.BackgroundColor3 = Color3.fromRGB(235, 100, 18)
+			pumpkin.BackgroundTransparency = 0.45
+			pumpkin.BorderSizePixel = 0
+			pumpkin.ZIndex = 1
+			pumpkin.Parent = layer
+
+			local pCorner = Instance.new("UICorner")
+			pCorner.CornerRadius = UDim.new(1, 0)
+			pCorner.Parent = pumpkin
+
+			local stem = Instance.new("Frame")
+			stem.Size = UDim2.fromOffset(3, 4)
+			stem.Position = UDim2.new(0.5, -1, 0, -3)
+			stem.BackgroundColor3 = Color3.fromRGB(70, 135, 50)
+			stem.BackgroundTransparency = 0.45
+			stem.BorderSizePixel = 0
+			stem.ZIndex = 1
+			stem.Parent = pumpkin
+
+			table.insert(HalloweenItems, {
+				kind = "pumpkin",
+				frame = pumpkin,
+				xScale = cfg.xScale,
+				baseY = cfg.baseY,
+				speed = cfg.speed,
+				phase = cfg.phase
+			})
+		end
+
+		local batConfigs = {
+			{ xMin = 0.14, xMax = 0.86, yScale = 0.24, speed = 0.55, phase = 0.0, size = 12 },
+			{ xMin = 0.16, xMax = 0.84, yScale = 0.56, speed = 0.68, phase = 2.4, size = 11 }
+		}
+
+		for _, cfg in ipairs(batConfigs) do
+			local bat = Instance.new("Frame")
+			bat.Size = UDim2.fromOffset(cfg.size * 2, cfg.size)
+			bat.AnchorPoint = Vector2.new(0.5, 0.5)
+			bat.Position = UDim2.new(cfg.xMin, 0, cfg.yScale, 0)
+			bat.BackgroundTransparency = 1
+			bat.ZIndex = 1
+			bat.Parent = layer
+
+			local body = Instance.new("Frame")
+			body.Size = UDim2.fromOffset(5, 5)
+			body.Position = UDim2.new(0.5, -2, 0.5, -2)
+			body.BackgroundColor3 = Color3.fromRGB(52, 30, 68)
+			body.BackgroundTransparency = 0.35
+			body.BorderSizePixel = 0
+			body.ZIndex = 1
+			body.Parent = bat
+
+			local bCorner = Instance.new("UICorner")
+			bCorner.CornerRadius = UDim.new(1, 0)
+			bCorner.Parent = body
+
+			local leftWing = Instance.new("Frame")
+			leftWing.Size = UDim2.fromOffset(cfg.size * 0.6, 3)
+			leftWing.Position = UDim2.new(0.5, -cfg.size * 0.6 - 1, 0.5, -1)
+			leftWing.BackgroundColor3 = Color3.fromRGB(78, 42, 98)
+			leftWing.BackgroundTransparency = 0.38
+			leftWing.BorderSizePixel = 0
+			leftWing.ZIndex = 1
+			leftWing.Parent = bat
+
+			local lwCorner = Instance.new("UICorner")
+			lwCorner.CornerRadius = UDim.new(1, 0)
+			lwCorner.Parent = leftWing
+
+			local rightWing = Instance.new("Frame")
+			rightWing.Size = UDim2.fromOffset(cfg.size * 0.6, 3)
+			rightWing.Position = UDim2.new(0.5, 1, 0.5, -1)
+			rightWing.BackgroundColor3 = Color3.fromRGB(78, 42, 98)
+			rightWing.BackgroundTransparency = 0.38
+			rightWing.BorderSizePixel = 0
+			rightWing.ZIndex = 1
+			rightWing.Parent = bat
+
+			local rwCorner = Instance.new("UICorner")
+			rwCorner.CornerRadius = UDim.new(1, 0)
+			rwCorner.Parent = rightWing
+
+			table.insert(HalloweenItems, {
+				kind = "bat",
+				frame = bat,
+				leftWing = leftWing,
+				rightWing = rightWing,
+				xMin = cfg.xMin,
+				xMax = cfg.xMax,
+				yScale = cfg.yScale,
+				speed = cfg.speed,
+				phase = cfg.phase
+			})
+		end
+	end)
+end
+
+local function SetHalloweenThemeEnabled(enabled)
+	Settings.HalloweenThemeEnabled = (enabled == true)
+	ClearHalloweenDecor()
+	StopHalloweenSmileLoop()
+	SyncHalloweenUISoundWidgets()
+
+	if Settings.HalloweenThemeEnabled then
+		Settings.HubAccentColor = "Halloween"
+		Settings.HubBackgroundColor = "Halloween"
+		if HubAccentDropdownRef and typeof(HubAccentDropdownRef.SetValue) == "function" then
+			pcall(function() HubAccentDropdownRef:SetValue("Halloween") end)
+		end
+		if HubBackgroundDropdownRef and typeof(HubBackgroundDropdownRef.SetValue) == "function" then
+			pcall(function() HubBackgroundDropdownRef:SetValue("Halloween") end)
+		end
+		ApplyHubColors()
+		ApplyUISoundStyle()
+		if CurrentHubIsOpen then
+			BuildHalloweenHubBackground()
+			StartHalloweenSmileLoop()
+		end
+	else
+		ApplyUISoundStyle()
+	end
+end
+
+local function UpdateHalloweenDecor(now)
+	if not Settings.HalloweenThemeEnabled or not CurrentHubIsOpen then
+		ClearHalloweenDecor()
+		return
+	end
+	if not HalloweenLayer or not HalloweenLayer.Parent then
+		BuildHalloweenHubBackground()
+		return
+	end
+
+	pcall(function()
+		local gui = GetHubRootGui(false)
+		local win = FindMainHubWindowFrame(gui)
+		if not win or not win.Visible then
+			ClearHalloweenDecor()
+			return
+		end
+		if HalloweenLayer.Parent ~= win then
+			HalloweenLayer.Parent = win
+		end
+		HalloweenLayer.Visible = true
+		HalloweenLayer.ClipsDescendants = true
+
+		for _, item in ipairs(HalloweenItems) do
+			if item.kind == "pumpkin" and item.frame then
+				local bob = math.sin(now * item.speed + item.phase) * 2.5
+				local tilt = math.sin(now * (item.speed * 0.7) + item.phase) * 5
+				item.frame.Position = UDim2.new(item.xScale, 0, 1, item.baseY + bob)
+				item.frame.Rotation = tilt
+			elseif item.kind == "bat" and item.frame then
+				local t = (math.sin(now * item.speed + item.phase) + 1) * 0.5
+				local xPos = item.xMin + (item.xMax - item.xMin) * t
+				local yBob = math.sin(now * (item.speed * 4.0) + item.phase) * 6
+				local flap = math.sin(now * 13 + item.phase) * 22
+
+				item.frame.Position = UDim2.new(xPos, 0, item.yScale, yBob)
+				if item.leftWing then
+					item.leftWing.Rotation = -flap
+				end
+				if item.rightWing then
+					item.rightWing.Rotation = flap
+				end
+			end
+		end
+	end)
+end
+
+local function PollHubOpenCloseState()
+	local gui = GetHubRootGui(false)
+	if not gui then return end
+
+	local isVisible = ComputeHubOpenState(gui)
+	CurrentHubIsOpen = isVisible
+
+	if LastHubVisibleState == nil then
+		LastHubVisibleState = isVisible
+		if isVisible and Settings.HalloweenThemeEnabled then
+			BuildHalloweenHubBackground()
+			StartHalloweenSmileLoop()
+		end
+	elseif isVisible ~= LastHubVisibleState then
+		LastHubVisibleState = isVisible
+		if isVisible then
+			TriggerOpenSound()
+			if Settings.HalloweenThemeEnabled then
+				BuildHalloweenHubBackground()
+				StartHalloweenSmileLoop()
+			end
+		else
+			StopHalloweenSmileLoop()
+			ClearHalloweenDecor()
+			TriggerCloseSound()
+		end
+	end
+end
+
+local function ClearHubPolish()
+	for i = #AppliedPolishEffects, 1, -1 do
+		local entry = AppliedPolishEffects[i]
+		table.remove(AppliedPolishEffects, i)
+		pcall(function()
+			if entry.created and entry.instance and entry.instance.Parent then
+				entry.instance:Destroy()
+			elseif entry.instance and entry.instance.Parent and entry.prop and entry.oldValue ~= nil then
+				entry.instance[entry.prop] = entry.oldValue
+			end
+		end)
+	end
+end
+
+local function SetHubPolish(enabled)
+	Settings.HubPolishEnabled = enabled
+	ClearHubPolish()
+
+	if not enabled then
+		return
+	end
+
+	pcall(function()
+		local gui = GetHubRootGui(true)
+		if not gui then return end
+
+		local accent = (Library and Library.Scheme and Library.Scheme.AccentColor) or ESPColors.Red
+
+		for _, obj in ipairs(gui:GetDescendants()) do
+			if obj.Name ~= "HalloweenDecorLayer" and not obj:IsDescendantOf(HalloweenLayer) then
+				if obj:IsA("Frame") or obj:IsA("ScrollingFrame") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+					local isCardOrPanel = obj.AbsoluteSize.X >= 40 and obj.AbsoluteSize.Y >= 18
+					if isCardOrPanel then
+						local existingCorner = obj:FindFirstChildOfClass("UICorner")
+						if not existingCorner then
+							local corner = Instance.new("UICorner")
+							corner.Name = "HubPolishCorner"
+							corner.CornerRadius = UDim.new(0, obj:IsA("TextButton") and 6 or 8)
+							corner.Parent = obj
+							table.insert(AppliedPolishEffects, { instance = corner, created = true })
+						else
+							table.insert(AppliedPolishEffects, {
+								instance = existingCorner,
+								prop = "CornerRadius",
+								oldValue = existingCorner.CornerRadius,
+								created = false
+							})
+							existingCorner.CornerRadius = UDim.new(0, obj:IsA("TextButton") and 6 or 8)
+						end
+
+						if obj:IsA("TextButton") and not obj:FindFirstChild("HubPolishStroke") then
+							local stroke = Instance.new("UIStroke")
+							stroke.Name = "HubPolishStroke"
+							stroke.Color = accent
+							stroke.Thickness = 1
+							stroke.Transparency = 0.55
+							stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+							stroke.Parent = obj
+							table.insert(AppliedPolishEffects, { instance = stroke, created = true })
+						end
+					end
+
+					if obj:IsA("ScrollingFrame") then
+						table.insert(AppliedPolishEffects, {
+							instance = obj,
+							prop = "ScrollBarThickness",
+							oldValue = obj.ScrollBarThickness,
+							created = false
+						})
+						table.insert(AppliedPolishEffects, {
+							instance = obj,
+							prop = "ScrollBarImageColor3",
+							oldValue = obj.ScrollBarImageColor3,
+							created = false
+						})
+						obj.ScrollBarThickness = 3
+						obj.ScrollBarImageColor3 = accent
+					end
+				elseif obj:IsA("UIGradient") then
+					table.insert(AppliedPolishEffects, {
+						instance = obj,
+						prop = "Enabled",
+						oldValue = obj.Enabled,
+						created = false
+					})
+					obj.Enabled = true
+				end
+			end
+		end
+	end)
+end
+
+local function GetServerPlayerNames(searchFilter)
+	local query = tostring(searchFilter or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
+	local names = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local pName = plr.Name
+			local dName = plr.DisplayName or ""
+			if query == "" or pName:lower():find(query, 1, true) or dName:lower():find(query, 1, true) then
+				table.insert(names, pName)
+			end
+		end
+	end
+	table.sort(names)
+	return names
+end
+
+local function IsIgnoredPlayer(player)
+	if not player or player == LocalPlayer then
+		return false
+	end
+	if Settings.DoNotTarget[player.Name] == true then
+		return true
+	end
+	if not MatchesTeamFilter(player) then
+		return true
+	end
+	return false
+end
+
+local function InvalidateLockedTargetIfIgnored()
+	if NearestEnemyPart and NearestEnemyPart.Parent then
+		local plr = Players:GetPlayerFromCharacter(NearestEnemyPart.Parent)
+		if plr and IsIgnoredPlayer(plr) then
+			NearestEnemyPart = nil
+		end
+	end
+end
+
+local function RefreshDoNotTargetDropdown()
+	if DoNotTargetDropdown and DoNotTargetDropdown.SetValues then
+		pcall(function()
+			DoNotTargetDropdown:SetValues(GetServerPlayerNames(DoNotTargetSearchText))
+		end)
+	end
+	if DoNotTargetDropdown and DoNotTargetDropdown.SetValue then
+		pcall(function()
+			local currentSelected = {}
+			for name, isIgnored in pairs(Settings.DoNotTarget) do
+				if isIgnored then
+					currentSelected[name] = true
+				end
+			end
+			DoNotTargetDropdown:SetValue(currentSelected)
+		end)
+	end
+end
+
+local function RestoreSingleHitboxPart(part)
+	local saved = OriginalHitboxParts[part]
+	if not saved then return end
+	OriginalHitboxParts[part] = nil
+	pcall(function()
+		if part and part.Parent then
+			part.Size = saved.Size
+			part.Transparency = saved.Transparency
+			part.CanCollide = saved.CanCollide
+			part.CanQuery = saved.CanQuery
+		end
+	end)
+end
+
+local function ResetAllHitboxes()
+	for part, saved in pairs(OriginalHitboxParts) do
+		OriginalHitboxParts[part] = nil
+		pcall(function()
+			if part and part.Parent and saved then
+				part.Size = saved.Size
+				part.Transparency = saved.Transparency
+				part.CanCollide = saved.CanCollide
+				part.CanQuery = saved.CanQuery
+			end
+		end)
+	end
+end
+
+local function UpdateHitboxes()
+	if not Settings.HitboxEnabled then
+		if next(OriginalHitboxParts) ~= nil then
+			ResetAllHitboxes()
+		end
+		return
+	end
+
+	local sizeVal = tonumber(Settings.HitboxSize) or 8
+	local transpVal = math.clamp(tonumber(Settings.HitboxTransparency) or 0.7, 0, 1)
+	local targetPartName = Settings.HitboxPart or "HumanoidRootPart"
+	local desiredSize = Vector3.new(sizeVal, sizeVal, sizeVal)
+	local activeParts = {}
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and not IsIgnoredPlayer(player) and player.Character then
+			local char = player.Character
+			local humanoid = char:FindFirstChildOfClass("Humanoid")
+			local part = char:FindFirstChild(targetPartName)
+			if not part or not part:IsA("BasePart") then
+				part = char:FindFirstChild("HumanoidRootPart")
+			end
+
+			if humanoid and humanoid.Health > 0 and part and part:IsA("BasePart") then
+				activeParts[part] = true
+				if not OriginalHitboxParts[part] then
+					OriginalHitboxParts[part] = {
+						Size = part.Size,
+						Transparency = part.Transparency,
+						CanCollide = part.CanCollide,
+						CanQuery = part.CanQuery
+					}
+				end
+				pcall(function()
+					if part.Size ~= desiredSize then
+						part.Size = desiredSize
+					end
+					if part.Transparency ~= transpVal then
+						part.Transparency = transpVal
+					end
+					if part.CanCollide ~= false then
+						part.CanCollide = false
+					end
+					if part.CanQuery ~= true then
+						part.CanQuery = true
+					end
+				end)
+			end
+		end
+	end
+
+	for part in pairs(OriginalHitboxParts) do
+		if not activeParts[part] then
+			RestoreSingleHitboxPart(part)
+		end
+	end
+end
+
+local function ShouldMissSilentAim()
+	if not Settings.SilentAimMissChanceEnabled or Settings.SilentAimMissChance <= 0 then
+		return false
+	end
+	if Settings.SilentAimMissChance >= 100 then
+		return true
+	end
+	return (math.random() * 100) < Settings.SilentAimMissChance
+end
+
+local function GetTargetPart(char)
+	if not char then
+		return nil
+	end
+
+	if Settings.AimPart == "Random" then
+		local cached = CachedRandomParts[char]
+		if cached and cached.Parent == char and cached:IsA("BasePart") then
+			return cached
+		end
+
+		local preferredNames = { "Head", "HumanoidRootPart", "UpperTorso", "Torso", "LowerTorso" }
+		local candidates = {}
+		for _, name in ipairs(preferredNames) do
+			local part = char:FindFirstChild(name)
+			if part and part:IsA("BasePart") then
+				table.insert(candidates, part)
+			end
+		end
+
+		if #candidates == 0 then
+			for _, obj in ipairs(char:GetChildren()) do
+				if obj:IsA("BasePart") then
+					table.insert(candidates, obj)
+				end
+			end
+		end
+
+		if #candidates > 0 then
+			local picked = candidates[math.random(1, #candidates)]
+			CachedRandomParts[char] = picked
+			return picked
+		end
+
+		return char:FindFirstChild("HumanoidRootPart")
+	end
+
+	local chosen = char:FindFirstChild(Settings.AimPart)
+	if chosen and chosen:IsA("BasePart") then
+		return chosen
+	end
+	return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function GetAimScreenPoint(camera)
+	if not camera then return nil end
+	if UserInputService.MouseEnabled then
+		local ok, loc = pcall(function() return UserInputService:GetMouseLocation() end)
+		if ok and typeof(loc) == "Vector2" then return loc end
+	end
+	return Vector2.new(camera.ViewportSize.X * 0.5, camera.ViewportSize.Y * 0.5)
+end
+
+local function CreateFOVCircle()
+	if not HasDrawing() then return nil end
+	local ok, circle = pcall(function()
+		local c = Drawing.new("Circle")
+		c.Thickness = 1.5
+		c.NumSides = 64
+		c.Filled = false
+		c.Color = Color3.fromRGB(255, 255, 255)
+		c.Visible = false
+		return c
+	end)
+	return ok and circle or nil
+end
+
+local function RemoveFOVCircle()
+	if FOVCircle then
+		pcall(function()
+			if FOVCircle.Remove then FOVCircle:Remove() end
+		end)
+		FOVCircle = nil
+	end
+end
+
+FOVCircle = CreateFOVCircle()
+
+local function CreateESPVisuals(player)
+	if not HasDrawing() then return nil end
+	local color = GetSelectedESPColor()
+	local ok, visuals = pcall(function()
+		local boxOutline = Drawing.new("Square")
+		boxOutline.Thickness = 2
+		boxOutline.Filled = false
+		boxOutline.Color = Color3.fromRGB(0, 0, 0)
+		boxOutline.Visible = false
+
+		local box = Drawing.new("Square")
+		box.Thickness = 1
+		box.Filled = false
+		box.Color = color
+		box.Visible = false
+
+		local tracer = Drawing.new("Line")
+		tracer.Thickness = 1.5
+		tracer.Color = color
+		tracer.Visible = false
+
+		local distanceLabel = Drawing.new("Text")
+		distanceLabel.Size = 14
+		distanceLabel.Center = true
+		distanceLabel.Outline = true
+		distanceLabel.Color = color
+		distanceLabel.Visible = false
+
+		local nameLabel = Drawing.new("Text")
+		nameLabel.Size = 14
+		nameLabel.Center = true
+		nameLabel.Outline = true
+		nameLabel.Color = color
+		nameLabel.Visible = false
+
+		return {
+			BoxOutline = boxOutline,
+			Box = box,
+			Tracer = tracer,
+			Distance = distanceLabel,
+			Name = nameLabel
+		}
+	end)
+	return ok and visuals or nil
+end
+
+local function HideESPVisuals(visuals)
+	if not visuals then return end
+	pcall(function()
+		if visuals.BoxOutline then visuals.BoxOutline.Visible = false end
+		if visuals.Box then visuals.Box.Visible = false end
+		if visuals.Tracer then visuals.Tracer.Visible = false end
+		if visuals.Distance then visuals.Distance.Visible = false end
+		if visuals.Name then visuals.Name.Visible = false end
+	end)
+end
+
+local function RemoveESPVisuals(player)
+	local visuals = ESPObjects[player]
+	if not visuals then return end
+	ESPObjects[player] = nil
+	pcall(function()
+		for _, obj in pairs(visuals) do
+			if obj and obj.Remove then obj:Remove() end
+		end
+	end)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	if plr ~= LocalPlayer then ESPObjects[plr] = CreateESPVisuals(plr) end
+end
+
+Players.PlayerAdded:Connect(function(plr)
+	if plr ~= LocalPlayer then ESPObjects[plr] = CreateESPVisuals(plr) end
+	RefreshDoNotTargetDropdown()
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+	RemoveESPVisuals(plr)
+	Settings.DoNotTarget[plr.Name] = nil
+	if NearestEnemyPart and NearestEnemyPart.Parent == plr.Character then
+		NearestEnemyPart = nil
+	end
+	RefreshDoNotTargetDropdown()
+end)
+
+local function IsVisible(targetPart)
+	if not Settings.WallCheck then
+		return true
+	end
+
+	local camera = CachedCamera
+	if not camera or not targetPart or not targetPart.Parent then
+		return false
+	end
+
+	local origin = camera.CFrame.Position
+	local direction = targetPart.Position - origin
+	if direction.Magnitude <= 1e-3 then
+		return true
+	end
+
+	local filter = {}
+	if LocalPlayer.Character then
+		table.insert(filter, LocalPlayer.Character)
+	end
+	if targetPart.Parent then
+		table.insert(filter, targetPart.Parent)
+	end
+
+	VisibilityRayParams.FilterDescendantsInstances = filter
+	return Workspace:Raycast(origin, direction, VisibilityRayParams) == nil
+end
+
+local function IsWithinFOV(targetPart, camera, aimPoint)
+	if not Settings.FOVEnabled then return true, 0 end
+	if not targetPart or not camera or not aimPoint then return false, math.huge end
+
+	local screenPos, onScreen = camera:WorldToViewportPoint(targetPart.Position)
+	if not onScreen or screenPos.Z <= 0 then return false, math.huge end
+
+	local dx = screenPos.X - aimPoint.X
+	local dy = screenPos.Y - aimPoint.Y
+	local fovDist = math.sqrt((dx * dx) + (dy * dy))
+	if fovDist > Settings.FOVRadius then return false, math.huge end
+
+	return true, fovDist
+end
+
+local function IsPartValidTarget(part, camera, aimPoint, myRoot)
+	if not part or not part.Parent or not part:IsA("BasePart") then
+		return false, math.huge
+	end
+	if IsBeyondRangeLimit(part.Position, myRoot) then
+		return false, math.huge
+	end
+	local char = part.Parent
+	local humanoid = char:FindFirstChildOfClass("Humanoid")
+	local player = Players:GetPlayerFromCharacter(char)
+	if not humanoid or humanoid.Health <= 0 then
+		return false, math.huge
+	end
+	if player and (player == LocalPlayer or IsIgnoredPlayer(player)) then
+		return false, math.huge
+	end
+	if not IsVisible(part) then
+		return false, math.huge
+	end
+	local inFOV, fovDist = IsWithinFOV(part, camera, aimPoint)
+	if not inFOV then
+		return false, math.huge
+	end
+	return true, fovDist
+end
+
+-- Locked target stays fixed until invalid, ignored, out of 600m range (when toggle enabled), or out of FOV
+local function GetNearestEnemyPart()
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not myRoot then
+		NearestEnemyPart = nil
+		return nil
+	end
+
+	local camera = CachedCamera
+	local aimPoint = GetAimScreenPoint(camera)
+
+	if NearestEnemyPart then
+		local currentValid = IsPartValidTarget(NearestEnemyPart, camera, aimPoint, myRoot)
+		if currentValid then
+			return NearestEnemyPart
+		end
+		NearestEnemyPart = nil
+	end
+
+	local bestPart, bestScore = nil, math.huge
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and not IsIgnoredPlayer(player) and player.Character then
+			local char = player.Character
+			local humanoid = char:FindFirstChildOfClass("Humanoid")
+			local targetPart = GetTargetPart(char)
+
+			if humanoid and humanoid.Health > 0 and targetPart and not IsBeyondRangeLimit(targetPart.Position, myRoot) and IsVisible(targetPart) then
+				local inFOV, fovDist = IsWithinFOV(targetPart, camera, aimPoint)
+				if inFOV then
+					local worldDist = (targetPart.Position - myRoot.Position).Magnitude
+					local score = Settings.FOVEnabled and fovDist or worldDist
+					if score < bestScore then
+						bestScore = score
+						bestPart = targetPart
+					end
+				end
+			end
+		end
+	end
+
+	NearestEnemyPart = bestPart
+	return bestPart
+end
+
+local function UpdateFOVCircle(camera)
+	if not FOVCircle then return end
+	if not Settings.FOVEnabled or Settings.HideFOV or not camera then
+		pcall(function() FOVCircle.Visible = false end)
+		return
+	end
+
+	local aimPoint = GetAimScreenPoint(camera)
+	if not aimPoint then
+		pcall(function() FOVCircle.Visible = false end)
+		return
+	end
+
+	pcall(function()
+		FOVCircle.Color = GetSelectedFOVColor()
+		FOVCircle.Position = aimPoint
+		FOVCircle.Radius = Settings.FOVRadius
+		FOVCircle.Visible = true
+	end)
+end
+
+local function UpdateESP()
+	if not HasDrawing() then return end
+
+	local anyESP = Settings.ESPName or Settings.ESPBox or Settings.ESPTracer or Settings.ESPDistance
+	if not anyESP then
+		for _, visuals in pairs(ESPObjects) do HideESPVisuals(visuals) end
+		return
+	end
+
+	local camera = CachedCamera
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not camera or not myRoot then
+		for _, visuals in pairs(ESPObjects) do HideESPVisuals(visuals) end
+		return
+	end
+
+	local activeColor = GetSelectedESPColor()
+	local vpSize = camera.ViewportSize
+	local tracerOrigin = Vector2.new(vpSize.X * 0.5, vpSize.Y)
+
+	for player, visuals in pairs(ESPObjects) do
+		local char = player.Character
+		local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+		local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+		local headPart = char and char:FindFirstChild("Head")
+
+		if IsIgnoredPlayer(player) or not char or not humanoid or humanoid.Health <= 0 or not rootPart or IsBeyondRangeLimit(rootPart.Position, myRoot) then
+			HideESPVisuals(visuals)
+		else
+			local topWorld = headPart and (headPart.Position + Vector3.new(0, 0.75, 0)) or (rootPart.Position + Vector3.new(0, 2.5, 0))
+			local bottomWorld = rootPart.Position - Vector3.new(0, 3.0, 0)
+			local topScreen, topOnScreen = camera:WorldToViewportPoint(topWorld)
+			local bottomScreen, bottomOnScreen = camera:WorldToViewportPoint(bottomWorld)
+
+			if not topOnScreen and not bottomOnScreen then
+				HideESPVisuals(visuals)
+			else
+				local boxHeight = math.max(12, math.abs(bottomScreen.Y - topScreen.Y))
+				local boxWidth = math.max(8, boxHeight * 0.6)
+				local centerX = (topScreen.X + bottomScreen.X) * 0.5
+				local topY = math.min(topScreen.Y, bottomScreen.Y)
+				local bottomY = math.max(topScreen.Y, bottomScreen.Y)
+
+				if Settings.ESPName then
+					visuals.Name.Color = activeColor
+					visuals.Name.Text = player.DisplayName or player.Name
+					visuals.Name.Position = Vector2.new(centerX, topY - 16)
+					visuals.Name.Visible = true
+				else
+					visuals.Name.Visible = false
+				end
+
+				if Settings.ESPBox then
+					visuals.BoxOutline.Size = Vector2.new(boxWidth, boxHeight)
+					visuals.BoxOutline.Position = Vector2.new(centerX - boxWidth * 0.5, topY)
+					visuals.BoxOutline.Visible = true
+
+					visuals.Box.Color = activeColor
+					visuals.Box.Size = Vector2.new(boxWidth, boxHeight)
+					visuals.Box.Position = Vector2.new(centerX - boxWidth * 0.5, topY)
+					visuals.Box.Visible = true
+				else
+					visuals.BoxOutline.Visible = false
+					visuals.Box.Visible = false
+				end
+
+				if Settings.ESPTracer then
+					visuals.Tracer.Color = activeColor
+					visuals.Tracer.From = tracerOrigin
+					visuals.Tracer.To = Vector2.new(centerX, bottomY)
+					visuals.Tracer.Visible = true
+				else
+					visuals.Tracer.Visible = false
+				end
+
+				if Settings.ESPDistance then
+					local studs = math.floor((rootPart.Position - myRoot.Position).Magnitude)
+					visuals.Distance.Color = activeColor
+					visuals.Distance.Text = tostring(studs) .. "m"
+					visuals.Distance.Position = Vector2.new(centerX, bottomY + 3)
+					visuals.Distance.Visible = true
+				else
+					visuals.Distance.Visible = false
+				end
+			end
+		end
+	end
+end
+
+-- Silent Aim & Silent Throw hooks (zero camera manipulation)
+pcall(function()
+	if typeof(hookmetamethod) ~= "function" or typeof(getnamecallmethod) ~= "function" then return end
+
+	local function isFromCaller()
+		if typeof(checkcaller) ~= "function" then return false end
+		local ok, res = pcall(checkcaller)
+		return ok and res
+	end
+
+	local oldGameNamecall
+	oldGameNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		local activeSilent = Settings.SilentAimEnabled or Settings.SilentThrowEnabled
+		if not activeSilent or isFromCaller() or ShouldMissSilentAim() then
+			return oldGameNamecall(self, ...)
+		end
+
+		if self == Workspace then
+			local method = getnamecallmethod()
+			local targetPart = NearestEnemyPart
+			if targetPart and targetPart.Parent then
+				local targetPos = targetPart.Position
+				if method == "Raycast" then
+					local origin, direction, rayParams = ...
+					if typeof(origin) == "Vector3" and typeof(direction) == "Vector3" then
+						local mag = direction.Magnitude
+						local dirVec = targetPos - origin
+						if mag > 0 and dirVec.Magnitude > 1e-4 then
+							return oldGameNamecall(self, origin, dirVec.Unit * mag, rayParams)
+						end
+					end
+				elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+					local ray, ignoreOrWhitelist, terrainIsWater, ignoreWater = ...
+					if typeof(ray) == "Ray" then
+						local mag = ray.Direction.Magnitude
+						local dirVec = targetPos - ray.Origin
+						if mag > 0 and dirVec.Magnitude > 1e-4 then
+							return oldGameNamecall(self, Ray.new(ray.Origin, dirVec.Unit * mag), ignoreOrWhitelist, terrainIsWater, ignoreWater)
+						end
+					end
+				end
+			end
+		end
+
+		return oldGameNamecall(self, ...)
+	end)
+
+	if Mouse then
+		pcall(function()
+			local oldMouseIndex
+			oldMouseIndex = hookmetamethod(Mouse, "__index", function(self, key)
+				if not isFromCaller() and self == Mouse then
+					local activeSilent = Settings.SilentAimEnabled or Settings.SilentThrowEnabled
+					if activeSilent and not ShouldMissSilentAim() then
+						local targetPart = NearestEnemyPart
+						if targetPart and targetPart.Parent then
+							if key == "Hit" then
+								return CFrame.new(targetPart.Position)
+							elseif key == "Target" then
+								return targetPart
+							end
+						end
+					end
+				end
+				return oldMouseIndex(self, key)
+			end)
+		end)
+	end
+end)
+
+RunService.RenderStepped:Connect(function()
+	CachedCamera = Workspace.CurrentCamera
+	local camera = CachedCamera
+	local now = os.clock()
+
+	InvalidateLockedTargetIfIgnored()
+
+	local needsTarget = Settings.SilentAimEnabled or Settings.SilentThrowEnabled or Settings.AimbotEnabled
+	if needsTarget then
+		if (now - LastTargetScan) >= 0.08 then
+			LastTargetScan = now
+			GetNearestEnemyPart()
+		end
+	elseif NearestEnemyPart ~= nil then
+		NearestEnemyPart = nil
+	end
+
+	if (now - LastHubGuiSearch) >= 0.2 then
+		PollHubOpenCloseState()
+	end
+
+	if (Settings.HubAccentColor == "Rainbow" or Settings.HubBackgroundColor == "Rainbow") and (now - LastHubRainbowUpdate >= 0.06) then
+		LastHubRainbowUpdate = now
+		ApplyHubColors()
+	end
+
+	if Settings.HalloweenThemeEnabled and CurrentHubIsOpen then
+		UpdateHalloweenDecor(now)
+	elseif HalloweenLayer then
+		ClearHalloweenDecor()
+	end
+
+	-- Close-range safe aimbot
+	if Settings.AimbotEnabled then
+		local target = NearestEnemyPart
+		local targetPlayer = target and target.Parent and Players:GetPlayerFromCharacter(target.Parent)
+		if camera and target and target.Parent and not IsIgnoredPlayer(targetPlayer) then
+			local camPos = camera.CFrame.Position
+			local delta = target.Position - camPos
+			local dist = delta.Magnitude
+			if dist > 1.5 then
+				local desiredCFrame = CFrame.new(camPos, target.Position)
+				local alpha = math.clamp(1 - Settings.Smoothness, 0.05, 0.45)
+				camera.CFrame = camera.CFrame:Lerp(desiredCFrame, alpha)
+			end
+		end
+	end
+
+	UpdateFOVCircle(camera)
+
+	if (now - LastESPUpdate) >= 0.04 then
+		LastESPUpdate = now
+		UpdateESP()
+	end
+
+	if (now - LastHitboxUpdate) >= 0.05 then
+		LastHitboxUpdate = now
+		UpdateHitboxes()
+	end
+end)
+
+local function PlayBoomboxMusic()
+	local assetId = NormalizeSoundId(Settings.BoomboxId)
+	if not assetId then
+		return
+	end
+	pcall(function()
+		BoomboxSound.Looped = Settings.BoomboxLoop
+		BoomboxSound.Volume = Settings.BoomboxVolume
+		BoomboxSound.SoundId = assetId
+		BoomboxSound:Play()
+	end)
+end
+
+local function StopBoomboxMusic()
+	pcall(function()
+		BoomboxSound:Stop()
+	end)
+end
+
+-- Obsidian UI
+local Window = Library:CreateWindow({
+	Title = "Combat & ESP",
+	Footer = "Obsidian Interface • v1.6",
+	NotifySide = "Right",
+	ShowCustomCursor = true
+})
+
+if Library and Library.Scheme and Library.Scheme.BackgroundColor then
+	DefaultBackgroundColor = Library.Scheme.BackgroundColor
+end
+
+local Tabs = {
+	Combat = Window:AddTab("Combat", "crosshair"),
+	Visuals = Window:AddTab("ESP", "eye"),
+	Boombox = Window:AddTab("Boombox", "volume-2"),
+	UpdateLog = Window:AddTab("Update Log", "file-text"),
+	Menu = Window:AddTab("UI Settings", "settings")
+}
+
+local function AddBindableToggle(group, id, opts, defaultKey)
+	local userCb = opts.Callback
+	opts.Callback = function(v)
+		Settings[id] = v
+		if userCb then
+			userCb(v)
+		end
+		SyncMobileBindButtonStates()
+	end
+
+	local toggle = group:AddToggle(id, opts)
+	ToggleRefs[id] = toggle
+
+	if toggle and typeof(toggle.AddKeyPicker) == "function" then
+		pcall(function()
+			toggle:AddKeyPicker(id .. "Key", {
+				Default = defaultKey,
+				Mode = "Toggle",
+				Text = (opts.Text or id) .. " Bind",
+				Callback = function()
+					SetToggleValue(id, not (Settings[id] == true))
+				end
+			})
+		end)
+	end
+
+	return toggle
+end
+
+local AimGroup = Tabs.Combat:AddLeftGroupbox("Aimbot & Silent Aim", "target")
+
+AddBindableToggle(AimGroup, "SilentAimEnabled", {
+	Text = "Silent Aim",
+	Default = false
+})
+AimGroup:AddToggle("SilentAimMissChanceEnabled", {
+	Text = "Silent Aim Miss Chance",
+	Default = false,
+	Callback = function(v)
+		Settings.SilentAimMissChanceEnabled = v
+		if MissChanceSlider and MissChanceSlider.SetVisible then
+			MissChanceSlider:SetVisible(v)
+		elseif MissChanceSlider and MissChanceSlider.Visible ~= nil then
+			MissChanceSlider.Visible = v
+		end
+	end
+})
+
+MissChanceSlider = AimGroup:AddSlider("SilentAimMissChance", {
+	Text = "Miss Chance (%)",
+	Default = 15,
+	Min = 0,
+	Max = 100,
+	Rounding = 0,
+	Visible = false,
+	Callback = function(v)
+		Settings.SilentAimMissChance = v
+	end
+})
+
+AddBindableToggle(AimGroup, "SilentThrowEnabled", {
+	Text = "Silent Throw (Nearest Enemy)",
+	Default = false
+})
+AddBindableToggle(AimGroup, "AimbotEnabled", {
+	Text = "Aimbot (Nearest Enemy)",
+	Default = false
+})
+AimGroup:AddToggle("TeamCheck", {
+	Text = "Team Check (Ignore Teammates)",
+	Default = false,
+	Callback = function(v)
+		Settings.TeamCheck = v
+		InvalidateLockedTargetIfIgnored()
+		UpdateHitboxes()
+	end
+})
+AimGroup:AddDropdown("TeamFilter", {
+	Values = TeamFilterChoices,
+	Default = 1,
+	Multi = false,
+	Text = "Team Filter (Blue / Red / Green)",
+	Callback = function(v)
+		Settings.TeamFilter = v
+		InvalidateLockedTargetIfIgnored()
+		UpdateHitboxes()
+	end
+})
+AimGroup:AddToggle("IgnoreFarRange600m", {
+	Text = "Ignore 600m+ Range (Off = All Range)",
+	Default = false,
+	Callback = function(v)
+		Settings.IgnoreFarRange600m = v
+		NearestEnemyPart = nil
+	end
+})
+AimGroup:AddDropdown("AimPart", {
+	Values = { "Random", "Head", "HumanoidRootPart", "UpperTorso", "Torso" },
+	Default = 2,
+	Multi = false,
+	Text = "Target Part",
+	Callback = function(v)
+		Settings.AimPart = v
+		NearestEnemyPart = nil
+	end
+})
+AimGroup:AddToggle("WallCheck", {
+	Text = "Wall Check",
+	Default = true,
+	Callback = function(v) Settings.WallCheck = v end
+})
+AddBindableToggle(AimGroup, "FOVEnabled", {
+	Text = "FOV Mode",
+	Default = false
+})
+AimGroup:AddToggle("HideFOV", {
+	Text = "Hide FOV",
+	Default = false,
+	Callback = function(v) Settings.HideFOV = v end
+})
+AimGroup:AddSlider("FOVRadius", {
+	Text = "FOV Radius",
+	Default = 180,
+	Min = 30,
+	Max = 600,
+	Rounding = 0,
+	Callback = function(v) Settings.FOVRadius = v end
+})
+AimGroup:AddDropdown("FOVColor", {
+	Values = ColorChoices,
+	Default = 8,
+	Multi = false,
+	Text = "FOV Color Mode",
+	Callback = function(v) Settings.FOVColor = v end
+})
+AimGroup:AddSlider("AimSmoothness", {
+	Text = "Aimbot Smoothness",
+	Default = 0.2,
+	Min = 0,
+	Max = 0.9,
+	Rounding = 2,
+	Callback = function(v) Settings.Smoothness = v end
+})
+
+local HitboxGroup = Tabs.Combat:AddRightGroupbox("Hitbox Expander", "box")
+
+AddBindableToggle(HitboxGroup, "HitboxEnabled", {
+	Text = "Hitbox Expander",
+	Default = false,
+	Callback = function(v)
+		UpdateHitboxes()
+	end
+})
+HitboxGroup:AddDropdown("HitboxPart", {
+	Values = HitboxPartChoices,
+	Default = 1,
+	Multi = false,
+	Text = "Hitbox Part",
+	Callback = function(v)
+		ResetAllHitboxes()
+		Settings.HitboxPart = v
+		UpdateHitboxes()
+	end
+})
+HitboxGroup:AddSlider("HitboxSize", {
+	Text = "Hitbox Size (Studs)",
+	Default = 8,
+	Min = 2,
+	Max = 30,
+	Rounding = 1,
+	Callback = function(v)
+		Settings.HitboxSize = v
+		UpdateHitboxes()
+	end
+})
+HitboxGroup:AddSlider("HitboxTransparency", {
+	Text = "Hitbox Transparency",
+	Default = 0.7,
+	Min = 0,
+	Max = 1,
+	Rounding = 2,
+	Callback = function(v)
+		Settings.HitboxTransparency = v
+		UpdateHitboxes()
+	end
+})
+
+local EspGroup = Tabs.Visuals:AddLeftGroupbox("ESP Toggles", "eye")
+
+EspGroup:AddInput("DoNotTargetSearch", {
+	Default = "",
+	Numeric = false,
+	Finished = false,
+	Text = "Search Players (Do Not Target)",
+	Placeholder = "Type name or display name...",
+	Callback = function(text)
+		DoNotTargetSearchText = tostring(text or "")
+		RefreshDoNotTargetDropdown()
+	end
+})
+
+DoNotTargetDropdown = EspGroup:AddDropdown("DoNotTargetPlayers", {
+	Values = GetServerPlayerNames(""),
+	Default = {},
+	Multi = true,
+	Search = true,
+	Text = "Do Not Target (Ignored by Aim & ESP)",
+	Callback = function(selected)
+		local nextIgnored = {}
+
+		if typeof(selected) == "table" then
+			for k, v in pairs(selected) do
+				if typeof(k) == "string" and v == true then
+					nextIgnored[k] = true
+				elseif typeof(v) == "string" then
+					nextIgnored[v] = true
+				end
+			end
+		end
+
+		if DoNotTargetSearchText ~= "" then
+			local visibleSet = {}
+			for _, name in ipairs(GetServerPlayerNames(DoNotTargetSearchText)) do
+				visibleSet[name] = true
+			end
+			for prevName, isPrevIgnored in pairs(Settings.DoNotTarget) do
+				if isPrevIgnored and not visibleSet[prevName] then
+					nextIgnored[prevName] = true
+				end
+			end
+		end
+
+		Settings.DoNotTarget = nextIgnored
+		InvalidateLockedTargetIfIgnored()
+		UpdateHitboxes()
+	end
+})
+
+EspGroup:AddButton("Clear Ignored List", function()
+	table.clear(Settings.DoNotTarget)
+	DoNotTargetSearchText = ""
+	if DoNotTargetDropdown and DoNotTargetDropdown.SetValue then
+		pcall(function()
+			DoNotTargetDropdown:SetValue({})
+		end)
+	end
+	RefreshDoNotTargetDropdown()
+	UpdateHitboxes()
+end)
+
+AddBindableToggle(EspGroup, "ESPName", { Text = "ESP Name", Default = false })
+AddBindableToggle(EspGroup, "ESPBox", { Text = "ESP Box", Default = false })
+AddBindableToggle(EspGroup, "ESPTracer", { Text = "ESP Tracer", Default = false })
+AddBindableToggle(EspGroup, "ESPDistance", { Text = "ESP Distance", Default = false })
+EspGroup:AddDropdown("ESPColor", {
+	Values = ColorChoices,
+	Default = 1,
+	Multi = false,
+	Text = "ESP Color Mode",
+	Callback = function(v) Settings.ESPColor = v end
+})
+
+-- Boombox Tab
+local BoomboxGroup = Tabs.Boombox:AddLeftGroupbox("Music Player", "music")
+BoomboxGroup:AddInput("BoomboxMusicId", {
+	Default = "",
+	Numeric = false,
+	Finished = false,
+	Text = "Roblox Music ID",
+	Placeholder = "Enter Sound ID (e.g. 1837849285)",
+	Callback = function(value)
+		Settings.BoomboxId = value
+	end
+})
+BoomboxGroup:AddToggle("BoomboxLoop", {
+	Text = "Loop Track",
+	Default = true,
+	Callback = function(v)
+		Settings.BoomboxLoop = v
+		BoomboxSound.Looped = v
+	end
+})
+BoomboxGroup:AddSlider("BoomboxVolume", {
+	Text = "Volume",
+	Default = 0.7,
+	Min = 0,
+	Max = 2,
+	Rounding = 2,
+	Callback = function(v)
+		Settings.BoomboxVolume = v
+		BoomboxSound.Volume = v
+	end
+})
+BoomboxGroup:AddButton("Play Music", function()
+	PlayBoomboxMusic()
+end)
+BoomboxGroup:AddButton("Stop Music", function()
+	StopBoomboxMusic()
+end)
+
+-- Update Log Tab
+local LogV16 = Tabs.UpdateLog:AddLeftGroupbox("v1.6 — Teams & Hitbox Expander", "sparkles")
+LogV16:AddLabel("• Added Hitbox Expander with Size, Transparency & Part controls", true)
+LogV16:AddLabel("• Added Blue, Red, Green team filter + Team Check across combat & ESP", true)
+
+local LogV15 = Tabs.UpdateLog:AddRightGroupbox("v1.5 — All-Range Default & 600m Toggle", "history")
+LogV15:AddLabel("• All-range support enabled by default for ESP, Silent Aim & Aimbot", true)
+LogV15:AddLabel("• Added Ignore 600m+ Range toggle to limit range to 600m when on", true)
+
+local MenuGroup = Tabs.Menu:AddLeftGroupbox("Menu", "wrench")
+
+MenuGroup:AddToggle("MobileBindButtonsToggle", {
+	Text = "Mobile Keybind Buttons",
+	Default = false,
+	Callback = function(enabled)
+		SetMobileBindButtonsEnabled(enabled)
+	end
+})
+
+MenuGroup:AddToggle("HalloweenThemeToggle", {
+	Text = "Halloween Theme (Background + Sound)",
+	Default = false,
+	Callback = function(enabled)
+		SetHalloweenThemeEnabled(enabled)
+	end
+})
+
+MenuGroup:AddToggle("HubPolishToggle", {
+	Text = "Hub Polish",
+	Default = false,
+	Callback = function(enabled)
+		SetHubPolish(enabled)
+		if enabled then
+			ApplyHubColors()
+		end
+	end
+})
+
+MenuGroup:AddToggle("UISoundsToggle", {
+	Text = "UI Sounds (Open / Close / Click)",
+	Default = true,
+	Callback = function(enabled)
+		Settings.UISoundsEnabled = enabled
+		if not enabled then
+			StopHalloweenSmileLoop()
+		elseif Settings.HalloweenThemeEnabled and CurrentHubIsOpen then
+			StartHalloweenSmileLoop()
+		end
+	end
+})
+
+UISoundStyleDropdownRef = MenuGroup:AddDropdown("UISoundStylePreset", {
+	Values = UISoundChoices,
+	Default = 1,
+	Multi = false,
+	Text = "UI Sound Style",
+	Callback = function(styleName)
+		Settings.UISoundStyle = styleName
+		ApplyUISoundStyle()
+		TriggerClickSound()
+	end
+})
+
+HalloweenSoundStatusLabel = MenuGroup:AddLabel("UI Sound: Halloween UI Sound", true)
+pcall(function()
+	if typeof(HalloweenSoundStatusLabel.SetVisible) == "function" then
+		HalloweenSoundStatusLabel:SetVisible(false)
+	elseif HalloweenSoundStatusLabel.Visible ~= nil then
+		HalloweenSoundStatusLabel.Visible = false
+	end
+end)
+
+MenuGroup:AddInput("UICustomSoundIdInput", {
+	Default = "",
+	Numeric = false,
+	Finished = false,
+	Text = "Custom UI Sound ID",
+	Placeholder = "Enter Sound ID (for Custom style)...",
+	Callback = function(value)
+		Settings.UICustomSoundId = value
+		if Settings.UISoundStyle == "Custom" then
+			ApplyUISoundStyle()
+		end
+	end
+})
+
+MenuGroup:AddSlider("UISoundVolumeSlider", {
+	Text = "UI Sound Volume",
+	Default = 0.55,
+	Min = 0,
+	Max = 2,
+	Rounding = 2,
+	Callback = function(v)
+		Settings.UISoundVolume = v
+		ApplyUISoundStyle()
+	end
+})
+
+MenuGroup:AddButton("Test UI Sound", function()
+	ApplyUISoundStyle()
+	TriggerClickSound()
+	if Settings.HalloweenThemeEnabled and CurrentHubIsOpen then
+		task.delay(0.35, TriggerHalloweenSmileSound)
+	end
+end)
+
+HubAccentDropdownRef = MenuGroup:AddDropdown("HubAccentPreset", {
+	Values = ColorChoices,
+	Default = 1,
+	Multi = false,
+	Text = "Hub Accent / Button Color",
+	Callback = function(colorName)
+		Settings.HubAccentColor = colorName
+		ApplyHubColors()
+		if Settings.HubPolishEnabled then
+			SetHubPolish(true)
+		end
+	end
+})
+
+HubBackgroundDropdownRef = MenuGroup:AddDropdown("HubBackgroundPreset", {
+	Values = BackgroundChoices,
+	Default = 1,
+	Multi = false,
+	Text = "Hub Background Color",
+	Callback = function(colorName)
+		Settings.HubBackgroundColor = colorName
+		ApplyHubColors()
+	end
+})
+
+MenuGroup:AddButton("Unload UI", function()
+	StopHalloweenSmileLoop()
+	ResetAllHitboxes()
+	ClearHubPolish()
+	ClearHalloweenDecor()
+	DestroyMobileBindButtons()
+	for plr in pairs(ESPObjects) do RemoveESPVisuals(plr) end
+	RemoveFOVCircle()
+	pcall(function() BoomboxSound:Destroy() end)
+	pcall(function() UISoundFolder:Destroy() end)
+	Library:Unload()
+end)
+
+pcall(function()
+	ThemeManager:SetLibrary(Library)
+	ThemeManager:ApplyToTab(Tabs.Menu)
+end)
+
+task.defer(function()
+	local gui = GetHubRootGui(true)
+	CurrentHubIsOpen = ComputeHubOpenState(gui)
+	LastHubVisibleState = CurrentHubIsOpen
+	TriggerOpenSound()
+end)
